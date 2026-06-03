@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>绵阳住建时空图层叠加分析系统</title>
+    <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
+    <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
+    <script src="https://unpkg.com/shapefile@0.6.6/dist/shapefile.js"></script>
+    <script src="https://unpkg.com/geotiff@2.1.1/dist-browser/geotiff.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+    <style>
+        :root { --sidebar-w: 320px; --theme: #2980b9; --bg: #f4f7f9; }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: "Microsoft YaHei", sans-serif; height: 100vh; overflow: hidden; display: flex; background: var(--bg); }
+
+        /* QGIS 风格侧边栏 */
+        #sidebar { 
+            width: var(--sidebar-w); height: 100%; background: #fff; 
+            border-right: 1px solid #ddd; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative; flex-shrink: 0; display: flex; flex-direction: column; z-index: 10;
+        }
+        #sidebar.collapsed { margin-left: calc(-1 * var(--sidebar-w)); }
+
+        #sidebar-toggle {
+            position: absolute; right: -24px; top: 50%; transform: translateY(-50%);
+            width: 24px; height: 50px; background: #fff; border: 1px solid #ddd; border-left: none;
+            cursor: pointer; display: flex; align-items: center; justify-content: center;
+            border-radius: 0 8px 8px 0; color: #666; z-index: 11;
+        }
+        #sidebar-toggle:hover { color: var(--theme); background: #f9f9f9; }
+
+        .sidebar-content { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+        .sidebar-header { padding: 15px; background: #2c3e50; color: white; display: flex; justify-content: space-between; align-items: center; }
+        .sidebar-header h3 { font-size: 14px; display: flex; align-items: center; gap: 8px; }
+        
+        /* 💡 需求2：并排三大导入功能按钮区域 */
+        .import-tab-box { display: flex; background: #eef2f5; border-bottom: 1px solid #ddd; padding: 4px; gap: 4px; }
+        .import-tab-btn { flex: 1; border: none; padding: 8px; font-size: 12px; font-weight: bold; cursor: pointer; border-radius: 4px; background: none; color: #555; display: flex; align-items: center; justify-content: center; gap: 4px; transition: all 0.2s; }
+        .import-tab-btn.active { background: #fff; color: var(--theme); box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+
+        #layer-container { flex: 1; overflow-y: auto; padding: 10px; }
+/* 在现有的 .layer-item 样式中增加或修改如下 */
+        .layer-item { 
+            display: flex; align-items: center; padding: 10px; font-size: 13px; 
+            border: 1px solid #eee; margin-bottom: 6px; background: #fff; border-radius: 4px;
+            cursor: move; /* 修改为 move，表示可拖拽 */
+            transition: all 0.2s; 
+            user-select: none;
+        }
+        .layer-item.dragging {
+            opacity: 0.5;
+            background: #e1f5fe;
+            border: 2px dashed var(--theme);
+        }
+        .layer-item:hover { background: #f8f9fa; border-color: #ccc; }
+        .layer-drag-handle { margin-right: 8px; color: #aaa; cursor: grab; }
+
+        /* 地图主视窗 */
+        #map-area { flex: 1; position: relative; overflow: hidden; }
+        #map { width: 100%; height: 100%; }
+
+        /* 底图控制挂件 */
+        #basemap-box { 
+            position: absolute; top: 15px; left: 15px; z-index: 100;
+            background: rgba(255,255,255,0.95); padding: 4px; border-radius: 6px;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.15); display: flex; gap: 4px;
+        }
+        .basemap-card { padding: 6px 12px; font-size: 12px; cursor: pointer; border-radius: 4px; border: 1px solid transparent; color: #555; font-weight: bold;}
+        .basemap-card.active { border-color: var(--theme); color: var(--theme); background: #ebf5ff; }
+
+        /* 左上角竖排紧凑型工具组 */
+        #left-toolbar-stack {
+            position: absolute; top: 15px; right: 15px; z-index: 100;
+            display: flex; flex-direction: column; gap: 5px;
+            background: rgba(255,255,255,0.95); padding: 5px; border-radius: 6px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.15);
+        }
+        .toolbar-icon-btn {
+            width: 32px; height: 32px; background: #fff; border: 1px solid #ddd;
+            border-radius: 4px; cursor: pointer; display: flex; align-items: center;
+            justify-content: center; font-size: 13px; color: #444; transition: all 0.2s; font-weight: bold;
+        }
+        .toolbar-icon-btn:hover { background: #f0f0f0; color: var(--theme); border-color: #bbb; }
+        .toolbar-icon-btn:disabled { color: #ccc; background: #f9f9f9; cursor: not-allowed; border-color: #eee; }
+        .toolbar-icon-btn.btn-home { background: #e74c3c; color: white; border: none; }
+        .toolbar-icon-btn.btn-home:hover { background: #c0392b; color: white; }
+        .toolbar-icon-btn.btn-3d { background: #2c3e50; color: #fff; border: none; font-size: 11px; }
+        .toolbar-icon-btn.btn-3d:hover { background: #1a252f; }
+
+        #widget-info { 
+            position: absolute; bottom: 15px; left: 15px; display: flex; gap: 15px; 
+            font-family: monospace; background: rgba(255,255,255,0.85); pointer-events: none; 
+            z-index: 100; font-size: 12px; padding: 6px 10px; border-radius: 4px; box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+        }
+
+        /* 基础工作空间弹窗 */
+        .modal { 
+            display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: #fff; z-index: 2000; border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); overflow: hidden;
+        }
+        .modal-header { cursor: move; /* 鼠标放上去显示移动图标 */ padding: 12px 20px; background: #2c3e50; border-bottom: 3px solid #ddd;/*边框*/color: #fff; display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: bold; }
+        .modal-header i { cursor: pointer; }
+        #shp-modal, #raster-modal, #service-modal, #style-modal { width: 460px; }
+        .modal-body { padding: 20px; }
+        .upload-zone { border: 2px dashed #ccc; border-radius: 6px; padding: 25px 15px; text-align: center; cursor: pointer; transition: all 0.2s; }
+        .upload-zone:hover { border-color: var(--theme); background: #f5faff; }
+        .form-group { margin-bottom: 12px; display: flex; flex-direction: column; gap: 5px; }
+        .form-group label { font-size: 12px; font-weight: bold; color: #555; }
+        .form-control { padding: 8px; border: 1px solid #ddd; border-radius: 4px; font-size: 13px; width: 100%; }
+        #overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.3); z-index: 1500; }
+        
+        /* 属性浏览器 */
+        #attr-floating-panel {
+            position: fixed; bottom: 30px; right: 30px; width: 750px; height: 420px;
+            background: #fff; z-index: 1200; border-radius: 8px; box-shadow: 0 6px 25px rgba(0,0,0,0.18);
+            display: none; flex-direction: column; overflow: hidden; border: 1px solid #ccc;
+        }
+        .panel-drag-header { padding: 10px 15px; background: #34495e; color: #fff; display: flex; justify-content: space-between; align-items: center; cursor: move; user-select: none; font-size: 13px; font-weight: bold; }
+        .panel-ops-box { display: flex; align-items: center; gap: 14px; }
+        .panel-ops-box i { cursor: pointer; opacity: 0.85; transition: opacity 0.2s; }
+        .panel-ops-box i:hover { opacity: 1; color: #3498db; }
+        
+        .attr-toolbar { padding: 8px 15px; background: #f8f9fa; border-bottom: 1px solid #eee; display: flex; align-items: center; justify-content: space-between; gap: 15px; }
+        .search-box { padding: 5px 10px; border: 1px solid #ccc; border-radius: 4px; width: 220px; font-size: 12px; }
+        .table-wrap { flex: 1; overflow: auto; padding: 0 15px 15px 15px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
+        th { background: #f1f3f5; position: sticky; top: 0; padding: 8px; font-weight: bold; border-bottom: 2px solid #ddd; z-index: 1; white-space: nowrap; }
+        td { padding: 7px 8px; border-bottom: 1px solid #eee; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        tr.selected-row { background: #e3f2fd !important; font-weight: bold; }
+
+        #attr-mini-trigger { position: fixed; bottom: 15px; left: 15px; z-index: 1300; background: #2c3e50; color: #fff; padding: 8px 14px; border-radius: 20px; font-size: 12px; font-weight: bold; cursor: pointer; display: none; box-shadow: 0 4px 10px rgba(0,0,0,0.2); }
+
+        /* 右键菜单 */
+        #ctx-menu { position: fixed; display: none; background: #fff; border: 1px solid #ccc; z-index: 3000; width: 140px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); border-radius: 4px; padding: 4px 0; }
+        .menu-btn { padding: 8px 15px; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 8px; color: #333;}
+        .menu-btn:hover { background: var(--theme); color: #fff; }
+
+        /* 💡 需求3：样式控制台样式精细化 */
+        .style-item { margin-bottom: 15px; background: #fdfdfd; padding: 10px; border: 1px solid #f0f0f0; border-radius: 4px; }
+        .style-item label { display: block; font-size: 12px; color: #444; margin-bottom: 6px; font-weight: bold; }
+        .style-item input[type="range"] { width: 100%; cursor: pointer; }
+        .style-item input[type="color"] { width: 60px; height: 28px; border: 1px solid #ccc; cursor: pointer; border-radius:4px; vertical-align: middle; }
+        .style-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+        .style-footer { display: flex; justify-content: flex-end; gap: 10px; padding: 12px 15px; background: #f8f9fa; border-top: 1px solid #eee; }
+        .btn-ui { padding: 6px 14px; border-radius: 4px; border: 1px solid #ccc; cursor: pointer; font-size: 12px; font-weight: bold; }
+        .btn-primary { background: var(--theme); color:#fff; border:none; }
+        
+        .maplibre-gl-popup-content { padding: 10px 12px; border-radius: 4px; }
+        .popup-title { font-weight: bold; border-bottom: 1px solid #ddd; padding-bottom: 3px; margin-bottom: 5px; color: #2c3e50; font-size: 12px;}
+        .popup-row { font-size: 11px; margin-bottom: 2px; color:#555; display: flex; gap: 4px;}
+        .popup-label { font-weight: bold; color: #888; }
+        /* 样式面板头部 */
+        #style-modal-header {
+            cursor: move; /* 让鼠标放上去变成十字箭头，提示可拖拽 */
+            background-color: #2c3e50; /* 根据你的设计定义背景色 */
+            color: white;
+            padding: 15px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            }
+    </style>
+</head>
+<body>
+
+    <div id="sidebar">
+        <div class="sidebar-content">
+            <div class="sidebar-header">
+                <h3><i class="fa-solid fa-layer-group"></i> 住建图层工作空间</h3>
+            </div>
+            
+            <div class="import-tab-box">
+                <button class="import-tab-btn" onclick="showModal('shp-modal')"><i class="fa-solid fa-draw-polygon"></i>矢量</button>
+                <button class="import-tab-btn" onclick="showModal('raster-modal')"><i class="fa-solid fa-image"></i>栅格</button>
+                <button class="import-tab-btn" onclick="showModal('service-modal')"><i class="fa-solid fa-cloud-sun"></i>服务</button>
+            </div>
+            
+            <div id="layer-container"></div>
+        </div>
+        <div id="sidebar-toggle" onclick="toggleSidebar()">
+            <i class="fa-solid fa-chevron-left" id="toggle-icon"></i>
+        </div>
+    </div>
+
+    <div id="map-area">
+        <div id="basemap-box">
+            <div class="basemap-card active" onclick="changeBasemap('esri', this)">Esri影像</div>
+            <div class="basemap-card" onclick="changeBasemap('gaode_sat', this)">高分影像</div>
+            <div class="basemap-card" onclick="changeBasemap('gaode_vec', this)">电子地图</div>
+        </div>
+
+        <div id="left-toolbar-stack">
+            <button class="toolbar-icon-btn" onclick="popViewStack('prev')" id="btn-view-prev" disabled title="上一视图"><i class="fa-solid fa-arrow-left"></i></button>
+            <button class="toolbar-icon-btn" onclick="popViewStack('next')" id="btn-view-next" disabled title="下一视图"><i class="fa-solid fa-arrow-right"></i></button>
+            <button class="toolbar-icon-btn btn-home" onclick="locateToMianyang()" title="一键归位中心"><i class="fa-solid fa-crosshairs"></i></button>
+            <button class="toolbar-icon-btn btn-3d" onclick="toggle3DMode()" title="2/3D 视角切换" id="btn-3d-toggle">2D</button>
+        </div>
+
+        <div id="widget-info">
+            <span>X: <b id="val-lng">0.000000</b></span>
+            <span>Y: <b id="val-lat">0.000000</b></span>
+            <span>级: <b id="val-zoom">0.0</b></span>
+        </div>
+
+        <div id="map"></div>
+    </div>
+
+    <div id="overlay" onclick="hideAllModals()"></div>
+
+    <div id="shp-modal" class="modal">
+        <div class="modal-header">
+            <span>导入本地 SHP 矢量数据</span>
+            <i class="fa-solid fa-times" onclick="hideAllModals()"></i>
+        </div>
+        <div class="modal-body">
+            <div class="upload-zone" onclick="document.getElementById('input-shp').click()">
+                <i class="fa-solid fa-cloud-arrow-up fa-2x" style="color:var(--theme);"></i>
+                <p style="margin-top:8px; font-size:12px; font-weight:bold;">选取并拖入 .shp、.dbf 及.cpg 文件</p>
+            </div>
+            <input type="file" id="input-shp" multiple hidden accept=".shp,.dbf,.cpg">
+        </div>
+    </div>
+
+    <div id="raster-modal" class="modal">
+        <div class="modal-header">
+            <span>导入本地 GeoTIFF 栅格影像</span>
+            <i class="fa-solid fa-times" onclick="hideAllModals()"></i>
+        </div>
+        <div class="modal-body">
+            <div class="upload-zone" onclick="document.getElementById('input-raster').click()">
+                <i class="fa-solid fa-file-image fa-2x" style="color:#2ecc71;"></i>
+                <p style="margin-top:8px; font-size:12px; font-weight:bold;">选取本地通用栅格或 GeoTIFF (.tif/.tiff/.png)</p>
+            </div>
+            <input type="file" id="input-raster" hidden accept=".tif,.tiff,.png,.jpg,.jpeg">
+        </div>
+    </div>
+
+    <div id="service-modal" class="modal">
+        <div class="modal-header">
+            <span>挂载 OGC 标准与互联网网络服务</span>
+            <i class="fa-solid fa-times" onclick="hideAllModals()"></i>
+        </div>
+        <div class="modal-body">
+            <div class="form-group">
+                <label>服务流类型</label>
+                <select id="srv-type" class="form-control" onchange="adaptServiceFormUI()">
+                    <option value="WMS">OGC WMS (动态地图流)</option>
+                    <option value="WMTS">OGC WMTS (预切片流)</option>
+                    <option value="XYZ">通用 XYZ 瓦片模板流</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>服务节点根 URL / XYZ模板地址</label>
+                <input type="text" id="srv-url" class="form-control" placeholder="请输入标准服务源完整基准链">
+            </div>
+            <div class="form-group" id="group-wms-layer">
+                <label>图层标识符 (Layers / Identifier)</label>
+                <input type="text" id="srv-layer" class="form-control" placeholder="请输入图层服务名">
+            </div>
+            <button class="btn-ui btn-primary" onclick="addNetworkServiceEngine()" style="width:100%; padding:9px; margin-top:5px;">校验并挂载服务</button>
+        </div>
+    </div>
+
+    <div id="attr-floating-panel">
+        <div class="panel-drag-header" id="panel-drag-anchor">
+            <span id="attr-title"><i class="fa-solid fa-table"></i> 图层属性面板</span>
+            <div class="panel-ops-box">
+                <i class="fa-solid fa-minus" title="最小化到左下角" onclick="minimizeAttrPanel()"></i>
+                <i class="fa-solid fa-xmark" title="关闭属性窗口" onclick="closeAttrPanel()"></i>
+            </div>
+        </div>
+        <div class="attr-toolbar">
+            <input type="text" id="attr-search" class="search-box" placeholder="输入关键字全表全局检索...">
+            <span style="font-size:12px; color:#666; font-weight:bold;" id="attr-count">0 行记录</span>
+        </div>
+        <div class="table-wrap">
+            <table id="attr-table">
+                <thead><tr id="table-th"></tr></thead>
+                <tbody id="table-tb"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="attr-mini-trigger" onclick="restoreAttrPanel()">
+        <i class="fa-solid fa-table-cells"></i> 展开属性表 (<span id="mini-lyr-name">图层</span>)
+    </div>
+    
+
+    <!-- <div id="style-modal" class="modal">
+        <div class="modal-header">
+            <span>矢量符号化配置与多阶分级设色</span>
+            <i class="fa-solid fa-times" onclick="hideAllModals()"></i>
+        </div>
+        <div class="modal-body">
+            <div class="style-item">
+                <div class="style-row">
+                    <label>图层全局透明度 (Opacity)</label>
+                    <span id="val-opacity-lbl" style="font-size:11px; font-weight:bold; color:var(--theme);">100%</span>
+                </div>
+                <input type="range" id="style-opacity" min="0" max="100" value="100" oninput="document.getElementById('val-opacity-lbl').innerText = this.value + '%'">
+            </div>
+            
+            <div class="style-item">
+                <label>基础纯色渲染</label>
+                <div class="style-row">
+                    <span>单一色彩配给：</span>
+                    <input type="color" id="style-pure-color" value="#3498db">
+                </div>
+            </div>
+
+            <div class="style-item" style="border-left: 3px solid #e67e22; background: #fffcf9;">
+                <label style="color:#e67e22;"><i class="fa-solid fa-chart-pie"></i> 启用指标数据分级设色 (Graduated Renderer)</label>
+                <div class="form-group" style="margin-top:8px;">
+                    <label>统计基准字段 (仅支持数值字段)</label>
+                    <select id="style-field-select" class="form-control">
+                        <option value="">-- 保持单色，不启用分级 --</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>渲染渐变色带 (Color Ramp)</label>
+                    <select id="style-ramp-select" class="form-control">
+                        <option value="blues">经典时空蓝 (Blues)</option>
+                        <option value="oranges">热力金黄红 (Oranges/Reds)</option>
+                        <option value="greens">生态翡翠绿 (Greens)</option>
+                    </select>
+                </div>
+                <div class="form-group" style="margin-top:8px;">
+                <label>渲染模式</label>
+                <select id="style-mode-select" class="form-control" onchange="toggleRenderMode()">
+                    <option value="default">自动分级（数值）</option>
+                    <option value="unique">唯一值渲染（类别）</option>
+                </select>
+            </div>
+
+                <div id="unique-value-config" style="display:none; margin-top:10px;">
+                    <div class="form-group">
+                        <label>映射规则 (JSON格式: {"高":"red", "低":"green"})</label>
+                        <textarea id="unique-value-map" class="form-control" style="height:80px; font-size:12px;">{"高":"#e74c3c", "低":"#2ecc71"}</textarea>
+                    </div>
+                </div>
+                <p style="font-size:11px; color:#888; line-height:1.4; margin-top:5px;">* 启用后系统自动对选定属性执行5阶自然分级(Jenks)并动态渲染色彩表达。</p>
+            </div>
+        </div>
+        <div class="style-footer">
+            <button class="btn-ui" onclick="hideAllModals()">关闭</button>
+            <button class="btn-ui btn-primary" onclick="applyAdvancedLayerRenderer()">执行符号化重绘</button>
+        </div>
+    </div> -->
+
+    <div id="style-modal" class="modal">
+        <div id="style-modal-header" class="modal-header">
+            <span>矢量图层符号化</span>
+            <i class="fa-solid fa-times" onclick="hideAllModals()"></i>
+        </div>
+        <div class="modal-body">
+            <div class="style-item">
+                <div class="style-row">
+                    <label>图层全局透明度 (Opacity)</label>
+                    <span id="val-opacity-lbl" style="font-size:11px; font-weight:bold; color:var(--theme);">100%</span>
+                </div>
+                <input type="range" id="style-opacity" min="0" max="100" value="100" oninput="document.getElementById('val-opacity-lbl').innerText = this.value + '%'">
+            </div>
+            
+            <div class="style-item">
+                <label>基础纯色渲染</label>
+                <div class="style-row">
+                    <span>单一色彩配给：</span>
+                    <input type="color" id="style-pure-color" value="#3498db">
+                </div>
+            </div>
+
+            <div class="style-item" style="border-left: 3px solid #e67e22; background: #fffcf9;">
+                <label style="color:#e67e22;"><i class="fa-solid fa-chart-pie"></i> 启用指标数据符号化</label>
+                
+                <div class="form-group" style="margin-top:8px;">
+                    <label>统计字段</label>
+                    <select id="style-field-select" class="form-control" onchange="onStyleFieldChange()"></select>
+                </div>
+
+                <div class="form-group">
+                    <label>渲染模式</label>
+                    <select id="style-mode-select" class="form-control" onchange="onStyleFieldChange()">
+                        <option value="simple">单一颜色分类</option>
+                        <!-- <option value="range">自动分级（数值）</option> -->
+                        <option value="unique">按字段值分类</option>
+                    </select>
+                </div>
+
+                <!-- <div id="range-ramp-config">
+                    <label>渲染渐变色带</label>
+                    <select id="style-ramp-select" class="form-control">
+                        <option value="blues">经典时空蓝 (Blues)</option>
+                        <option value="oranges">热力金黄红 (Oranges/Reds)</option>
+                        <option value="greens">生态翡翠绿 (Greens)</option>
+                    </select>
+                </div> -->
+
+                <div id="unique-value-config" style="margin-top:10px; max-height:150px; overflow-y:auto; border:1px solid #ddd; padding:5px; display:none;">
+                    </div>
+            </div>
+        </div>
+        <div class="style-footer">
+            <button class="btn-ui" onclick="hideAllModals()">关闭</button>
+            <button class="btn-ui btn-primary" onclick="applyAdvancedLayerRenderer()">执行符号化重绘</button>
+        </div>
+    </div>
+
+    <div id="ctx-menu">
+        <div class="menu-btn" id="menu-zoom"><i class="fa-solid fa-expand"></i> 缩放至图层</div>
+        <div class="menu-btn" id="menu-table"><i class="fa-solid fa-table"></i> 打开属性表</div>
+        <div class="menu-btn" id="menu-style"><i class="fa-solid fa-palette"></i> 图层符号化</div>
+        <div class="menu-btn" id="menu-del" style="color:#e74c3c; border-top:1px solid #eee;"><i class="fa-solid fa-trash"></i> 卸载图层</div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
